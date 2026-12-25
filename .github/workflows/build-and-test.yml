@@ -32,27 +32,21 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # Building Qt needs more room than the machine has left. Nothing here uses these.
-      - name: Free disk space
-        shell: cmd
-        run: |
-          for %%d in (C:\Android C:\ghcup C:\hostedtoolcache\windows\CodeQL C:\hostedtoolcache\windows\PyPy C:\hostedtoolcache\windows\go C:\hostedtoolcache\windows\Ruby) do if exist %%d rmdir /s /q %%d
-          dir C:\ | find "free"
-
       - uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
 
       # After msvc-dev-cmd, which may point VCPKG_ROOT at Visual Studio's bundled vcpkg.
+      # On D:, because C: is almost full and building Qt needs more room than it has.
       - name: Set up vcpkg
         shell: bash
         run: |
           mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE"
-          if [ ! -d "$HOME/vcpkg" ]; then
-            git clone https://github.com/microsoft/vcpkg.git "$HOME/vcpkg"
-            "$HOME/vcpkg/bootstrap-vcpkg.sh" -disableMetrics
+          if [ ! -d "D:/vcpkg" ]; then
+            git clone https://github.com/microsoft/vcpkg.git "D:/vcpkg"
+            "D:/vcpkg/bootstrap-vcpkg.sh" -disableMetrics
           fi
-          echo "VCPKG_ROOT=$HOME/vcpkg" >> "$GITHUB_ENV"
+          echo "VCPKG_ROOT=D:/vcpkg" >> "$GITHUB_ENV"
 
       # Restore and save apart, so that the finished packages are kept even when a later step fails.
       # The run's id is in the key because a saved cache can't be changed.
@@ -66,13 +60,26 @@ jobs:
             vcpkg-windows-${{ matrix.preset }}-${{ hashFiles('vcpkg.json') }}-
             vcpkg-windows-
 
+      - name: Count the restored packages
+        shell: bash
+        run: echo "RESTORED=$(find "$VCPKG_DEFAULT_BINARY_CACHE" -type f | wc -l)" >> "$GITHUB_ENV"
+
       - uses: ./.github/actions/cmake-build-test
         with:
           preset: ${{ matrix.preset }}
           cmake-args: -D BUILD_TESTING=ON -D PKG_MANAGER=vcpkg -D "VCPKG_ROOT_PATH=${{ env.VCPKG_ROOT }}" -D VCPKG_INSTALL_OPTIONS=--clean-after-build
 
+      - name: Check for newly built packages
+        id: built
+        if: always()
+        shell: bash
+        run: |
+          now=$(find "$VCPKG_DEFAULT_BINARY_CACHE" -type f | wc -l)
+          echo "restored ${RESTORED:-0}, now $now"
+          if [ "$now" -gt "${RESTORED:-0}" ]; then echo "new=true" >> "$GITHUB_OUTPUT"; fi
+
       - name: Save vcpkg binaries
-        if: always() && (failure() || steps.vcpkg-cache.outputs.cache-matched-key == '')
+        if: always() && steps.built.outputs.new == 'true'
         uses: actions/cache/save@v4
         with:
           path: ${{ github.workspace }}/.vcpkg-cache
@@ -137,6 +144,10 @@ jobs:
             vcpkg-linux-${{ hashFiles('vcpkg.json') }}-
             vcpkg-linux-
 
+      - name: Count the restored packages
+        shell: bash
+        run: echo "RESTORED=$(find "$VCPKG_DEFAULT_BINARY_CACHE" -type f | wc -l)" >> "$GITHUB_ENV"
+
       - name: Configure
         # One link at a time: the static Qt programs are big, and the runner has 16 GB.
         run: >-
@@ -144,8 +155,17 @@ jobs:
           -D CMAKE_JOB_POOLS=link=1 -D CMAKE_JOB_POOL_LINK=link
           -D VCPKG_INSTALL_OPTIONS=--clean-after-build
 
+      - name: Check for newly built packages
+        id: built
+        if: always()
+        shell: bash
+        run: |
+          now=$(find "$VCPKG_DEFAULT_BINARY_CACHE" -type f | wc -l)
+          echo "restored ${RESTORED:-0}, now $now"
+          if [ "$now" -gt "${RESTORED:-0}" ]; then echo "new=true" >> "$GITHUB_OUTPUT"; fi
+
       - name: Save vcpkg binaries
-        if: always() && (failure() || steps.vcpkg-cache.outputs.cache-matched-key == '')
+        if: always() && steps.built.outputs.new == 'true'
         uses: actions/cache/save@v4
         with:
           path: ${{ github.workspace }}/.vcpkg-cache
