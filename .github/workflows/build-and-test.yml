@@ -27,10 +27,17 @@ jobs:
         # clang-cl-e2e = Debug + ENABLE_SPIX: also runs the Spix E2E test (test/e2e/). Never packaged.
         preset: [clang-cl-debug, clang-cl-release, clang-cl-e2e]
     env:
-      # vcpkg's binary cache. The first run builds Qt from source (~1h+); later runs restore it.
+      # vcpkg's binary cache. The first run builds Qt from source (hours); later runs restore it.
       VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}/.vcpkg-cache
     steps:
       - uses: actions/checkout@v4
+
+      # Building Qt needs more room than the machine has left. Nothing here uses these.
+      - name: Free disk space
+        shell: cmd
+        run: |
+          for %%d in (C:\Android C:\ghcup C:\hostedtoolcache\windows\CodeQL C:\hostedtoolcache\windows\PyPy C:\hostedtoolcache\windows\go C:\hostedtoolcache\windows\Ruby) do if exist %%d rmdir /s /q %%d
+          dir C:\ | find "free"
 
       - uses: ilammy/msvc-dev-cmd@v1
         with:
@@ -47,17 +54,29 @@ jobs:
           fi
           echo "VCPKG_ROOT=$HOME/vcpkg" >> "$GITHUB_ENV"
 
-      - name: Cache vcpkg binaries
-        uses: actions/cache@v4
+      # Restore and save apart, so that the finished packages are kept even when a later step fails.
+      # The run's id is in the key because a saved cache can't be changed.
+      - name: Restore vcpkg binaries
+        id: vcpkg-cache
+        uses: actions/cache/restore@v4
         with:
           path: ${{ github.workspace }}/.vcpkg-cache
-          key: vcpkg-windows-${{ hashFiles('vcpkg.json') }}
-          restore-keys: vcpkg-windows-
+          key: vcpkg-windows-${{ matrix.preset }}-${{ hashFiles('vcpkg.json') }}-${{ github.run_id }}
+          restore-keys: |
+            vcpkg-windows-${{ matrix.preset }}-${{ hashFiles('vcpkg.json') }}-
+            vcpkg-windows-
 
       - uses: ./.github/actions/cmake-build-test
         with:
           preset: ${{ matrix.preset }}
-          cmake-args: -D BUILD_TESTING=ON -D PKG_MANAGER=vcpkg -D "VCPKG_ROOT_PATH=${{ env.VCPKG_ROOT }}"
+          cmake-args: -D BUILD_TESTING=ON -D PKG_MANAGER=vcpkg -D "VCPKG_ROOT_PATH=${{ env.VCPKG_ROOT }}" -D VCPKG_INSTALL_OPTIONS=--clean-after-build
+
+      - name: Save vcpkg binaries
+        if: always() && (failure() || steps.vcpkg-cache.outputs.cache-matched-key == '')
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ github.workspace }}/.vcpkg-cache
+          key: ${{ steps.vcpkg-cache.outputs.cache-primary-key }}
 
       - name: QML lint + format check
         shell: bash
@@ -95,6 +114,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Building Qt needs more room than the machine has left. Nothing here uses these.
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+
       # Clang 21, the packages that Qt needs, and vcpkg. Sets VCPKG_ROOT.
       - name: Set up toolchain
         run: |
@@ -103,23 +128,28 @@ jobs:
 
       # Restore and save apart, so that a finished Qt build is kept even when a later step fails.
       - name: Restore vcpkg binaries
+        id: vcpkg-cache
         uses: actions/cache/restore@v4
         with:
           path: ${{ github.workspace }}/.vcpkg-cache
-          key: vcpkg-linux-${{ hashFiles('vcpkg.json') }}
-          restore-keys: vcpkg-linux-
+          key: vcpkg-linux-${{ hashFiles('vcpkg.json') }}-${{ github.run_id }}
+          restore-keys: |
+            vcpkg-linux-${{ hashFiles('vcpkg.json') }}-
+            vcpkg-linux-
 
       - name: Configure
         # One link at a time: the static Qt programs are big, and the runner has 16 GB.
         run: >-
           cmake --preset clang-linux-debug -D BUILD_TESTING=ON -D PKG_MANAGER=vcpkg -D "VCPKG_ROOT_PATH=$VCPKG_ROOT"
           -D CMAKE_JOB_POOLS=link=1 -D CMAKE_JOB_POOL_LINK=link
+          -D VCPKG_INSTALL_OPTIONS=--clean-after-build
 
       - name: Save vcpkg binaries
+        if: always() && (failure() || steps.vcpkg-cache.outputs.cache-matched-key == '')
         uses: actions/cache/save@v4
         with:
           path: ${{ github.workspace }}/.vcpkg-cache
-          key: vcpkg-linux-${{ hashFiles('vcpkg.json') }}
+          key: ${{ steps.vcpkg-cache.outputs.cache-primary-key }}
 
       - name: Build
         run: cmake --build --preset clang-linux-debug
